@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Real-Time Security Threat Intelligence Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+        body {
+            background: radial-gradient(circle at top, #0f172a, #020617);
+            color: #f8fafc;
+            font-family: system-ui, -apple-system, sans-serif;
+        }
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.75);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .pulse-critical {
+            animation: pulse-red 2s infinite;
+        }
+        @keyframes pulse-red {
+            0%, 100% { box-shadow: 0 0 15px rgba(239, 68, 68, 0.4); }
+            50% { box-shadow: 0 0 25px rgba(239, 68, 68, 0.8); }
+        }
+    </style>
+</head>
+<body class="min-h-screen pb-10">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+
+        function App() {
+            const [logs, setLogs] = useState([]);
+            const [threats, setThreats] = useState([]);
+            const [stats, setStats] = useState({ total_threats: 0, unresolved_threats: 0, by_severity: {}, by_type: {} });
+            const [blacklistedIps, setBlacklistedIps] = useState([]);
+            const [wsConnected, setWsConnected] = useState(false);
+            const [activeTab, setActiveTab] = useState("overview");
+            const [selectedIp, setSelectedIp] = useState(null);
+            const [ipInfoData, setIpInfoData] = useState(null);
+
+            useEffect(() => {
+                fetchRecentLogs();
+                fetchThreats();
+                fetchStats();
+                fetchBlacklist();
+
+                const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+                const wsUrl = `${protocol}//${window.location.host}/ws/logs`;
+                const ws = new WebSocket(wsUrl);
+
+                ws.onopen = () => setWsConnected(true);
+
+                ws.onmessage = (event) => {
+                    try {
+                        const data = JSON.parse(event.data);
+                        if (data.event === "new_log") {
+                            setLogs(prev => [data.payload, ...prev.slice(0, 99)]);
+                        } else if (data.event === "threat_alert") {
+                            setThreats(prev => [data.payload, ...prev.slice(0, 99)]);
+                            fetchStats();
+                        }
+                    } catch (e) {
+                        console.error("WS Parse error", e);
+                    }
+                };
+
+                ws.onclose = () => setWsConnected(false);
+                return () => ws.close();
+            }, []);
+
+            const fetchRecentLogs = async () => {
+                try {
+                    const res = await fetch("/api/logs/recent?limit=50");
+                    const data = await res.json();
+                    setLogs(data);
+                } catch (e) { console.error(e); }
+            };
+
+            const fetchThreats = async () => {
+                try {
+                    const res = await fetch("/api/threats?limit=50");
+                    const data = await res.json();
+                    setThreats(data);
+                } catch (e) { console.error(e); }
+            };
+
+            const fetchStats = async () => {
+                try {
+                    const res = await fetch("/api/threats/stats");
+                    const data = await res.json();
+                    setStats(data);
+                } catch (e) { console.error(e); }
+            };
+
+            const fetchBlacklist = async () => {
+                try {
+                    const res = await fetch("/api/ip/blacklisted");
+                    const data = await res.json();
+                    setBlacklistedIps(data);
+                } catch (e) { console.error(e); }
+            };
+
+            const resolveThreat = async (threatId) => {
+                try {
+                    await fetch(`/api/threats/${threatId}/resolve`, { method: "POST" });
+                    setThreats(prev => prev.map(t => t.id === threatId ? { ...t, is_resolved: true } : t));
+                    fetchStats();
+                } catch (e) { console.error(e); }
+            };
+
+            const addToBlacklist = async (ip, reason = "Manual Dashboard Entry") => {
+                try {
+                    await fetch("/api/ip/blacklist", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ ip_address: ip, reason })
+                    });
+                    fetchBlacklist();
+                } catch (e) { console.error(e); }
+            };
+
+            const inspectIp = async (ip) => {
+                setSelectedIp(ip);
+                try {
+                    const res = await fetch(`/api/ip/${ip}/info`);
+                    const data = await res.json();
+                    setIpInfoData(data);
+                } catch (e) { console.error(e); }
+            };
+
+            const simulateEvent = async (type, ip = "192.168.1.100") => {
+                try {
+                    await fetch(`/api/simulate/log?event_type=${type}&source_ip=${ip}`, { method: "POST" });
+                } catch (e) { console.error(e); }
+            };
+
+            const getSeverityBadge = (sev) => {
+                const s = (sev || 'low').toLowerCase();
+                if (s === 'critical') return 'bg-red-500/20 text-red-400 border-red-500/40';
+                if (s === 'high') return 'bg-orange-500/20 text-orange-400 border-orange-500/40';
+                if (s === 'medium') return 'bg-yellow-500/20 text-yellow-400 border-yellow-500/40';
+                return 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40';
+            };
+
+            return (
+                <div className="max-w-7xl mx-auto px-4 pt-6">
+                    <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-slate-800">
+                        <div>
+                            <div className="flex items-center gap-3">
+                                <h1 className="text-2xl font-bold tracking-tight bg-gradient-to-r from-blue-400 to-indigo-400 bg-clip-text text-transparent">
+                                    Real-Time Threat Intelligence System
+                                </h1>
+                                <span className={`flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-full border ${wsConnected ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' : 'bg-red-500/10 text-red-400 border-red-500/30'}`}>
+                                    <span className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-emerald-400 animate-ping' : 'bg-red-400'}`}></span>
+                                    {wsConnected ? 'LIVE WEBSOCKET CONNECTED' : 'DISCONNECTED'}
+                                </span>
+                            </div>
+                            <p className="text-slate-400 text-sm mt-1">Rule-Based & Statistical Anomaly Monitoring Platform</p>
+                        </div>
+
+                        <div className="flex bg-slate-900/80 p-1 rounded-xl border border-slate-800 text-sm font-medium">
+                            {["overview", "logs", "threats", "ip_intel"].map(tab => (
+                                <button
+                                    key={tab}
+                                    onClick={() => setActiveTab(tab)}
+                                    className={`px-4 py-2 rounded-lg capitalize transition-all ${activeTab === tab ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}
+                                >
+                                    {tab.replace("_", " ")}
+                                </button>
+                            ))}
+                        </div>
+                    </header>
+
+                    <div className="glass-panel mt-6 p-4 rounded-xl flex flex-wrap items-center justify-between gap-3 border-indigo-500/20">
+                        <div className="flex items-center gap-2 text-sm text-slate-300">
+                            <span className="font-semibold text-indigo-400">⚡ Attack Simulator (Demo):</span>
+                            <span>Trigger security events to test real-time detection & WebSocket push</span>
+                        </div>
+                        <div className="flex flex-wrap gap-2 text-xs font-medium">
+                            <button onClick={() => simulateEvent("failed_login", "192.168.1.105")} className="px-3 py-1.5 bg-red-600/30 hover:bg-red-600/50 text-red-200 border border-red-500/40 rounded-lg transition">
+                                🚨 Failed Login (Brute Force)
+                            </button>
+                            <button onClick={() => simulateEvent("port_scan", "10.0.0.99")} className="px-3 py-1.5 bg-amber-600/30 hover:bg-amber-600/50 text-amber-200 border border-amber-500/40 rounded-lg transition">
+                                🔍 Port Scan Attack
+                            </button>
+                            <button onClick={() => simulateEvent("firewall_block", "172.16.0.45")} className="px-3 py-1.5 bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-500/40 rounded-lg transition">
+                                🛡️ Firewall Block
+                            </button>
+                            <button onClick={() => simulateEvent("normal", "192.168.1.10")} className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-lg transition">
+                                🟢 Normal Traffic
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-6">
+                        <div className="glass-panel p-5 rounded-2xl">
+                            <div className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Total Threats Detected</div>
+                            <div className="text-3xl font-extrabold mt-2 text-white">{stats.total_threats}</div>
+                            <div className="text-xs text-slate-500 mt-1">{stats.unresolved_threats} Unresolved</div>
+                        </div>
+
+                        <div className="glass-panel p-5 rounded-2xl border-red-500/30">
+                            <div className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Critical & High Severity</div>
+                            <div className="text-3xl font-extrabold mt-2 text-red-400">
+                                {(stats.by_severity.Critical || 0) + (stats.by_severity.High || 0)}
+                            </div>
+                            <div className="text-xs text-red-400/70 mt-1">Requires Immediate Attention</div>
+                        </div>
+
+                        <div className="glass-panel p-5 rounded-2xl">
+                            <div className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Active Blacklisted IPs</div>
+                            <div className="text-3xl font-extrabold mt-2 text-amber-400">{blacklistedIps.length}</div>
+                            <div className="text-xs text-slate-500 mt-1">Enforced by Rules Engine</div>
+                        </div>
+
+                        <div className="glass-panel p-5 rounded-2xl">
+                            <div className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Live Log Buffer</div>
+                            <div className="text-3xl font-extrabold mt-2 text-indigo-400">{logs.length}</div>
+                            <div className="text-xs text-slate-500 mt-1">Real-time Streamed</div>
+                        </div>
+                    </div>
+
+                    {activeTab === "overview" && (
+                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mt-6">
+                            <div className="lg:col-span-2 glass-panel p-5 rounded-2xl">
+                                <h2 className="text-lg font-semibold text-white mb-4 flex items-center gap-2">
+                                    <span>⚠️ Live Threat Alerts Feed</span>
+                                </h2>
+                                <div className="space-y-3 max-h-[550px] overflow-y-auto pr-1">
+                                    {threats.length === 0 ? (
+                                        <div className="text-slate-500 text-center py-10">No threat alerts detected yet. Trigger attack simulation above to test.</div>
+                                    ) : (
+                                        threats.map((threat) => (
+                                            <div key={threat.id} className={`p-4 rounded-xl border transition-all ${threat.severity === 'Critical' ? 'bg-red-950/40 border-red-500/50 pulse-critical' : 'bg-slate-900/60 border-slate-800'}`}>
+                                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                                    <div className="flex items-center gap-2">
+                                                        <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${getSeverityBadge(threat.severity)}`}>
+                                                            {threat.severity} ({threat.threat_score})
+                                                        </span>
+                                                        <span className="font-semibold text-slate-200 text-sm">{threat.threat_type}</span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2 text-xs">
+                                                        <span className="text-slate-400">{new Date(threat.created_at).toLocaleTimeString()}</span>
+                                                        {threat.is_resolved ? (
+                                                            <span className="text-emerald-400 font-medium">✓ Resolved</span>
+                                                        ) : (
+                                                            <button
+                                                                onClick={() => resolveThreat(threat.id)}
+                                                                className="px-2.5 py-1 bg-emerald-600/30 hover:bg-emerald-600/60 text-emerald-300 border border-emerald-500/40 rounded transition"
+                                                            >
+                                                                Mark Resolved
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                                <p className="text-slate-300 text-xs mt-2">{threat.description}</p>
+                                                {threat.source_ip && (
+                                                    <div className="mt-2 text-xs text-slate-400 flex items-center gap-3">
+                                                        <span>Source IP: <strong className="text-slate-200 cursor-pointer underline" onClick={() => inspectIp(threat.source_ip)}>{threat.source_ip}</strong></span>
+                                                        <button onClick={() => addToBlacklist(threat.source_ip, `Triggered ${threat.threat_type}`)} className="text-red-400 hover:text-red-300 underline">
+                                                            + Blacklist IP
+                                                        </button>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="space-y-6">
+                                <div className="glass-panel p-5 rounded-2xl">
+                                    <h3 className="text-md font-semibold text-white mb-3">Threat Severity Breakdown</h3>
+                                    <div className="space-y-2 text-sm">
+                                        {['Critical', 'High', 'Medium', 'Low'].map(sev => {
+                                            const count = stats.by_severity[sev] || 0;
+                                            const pct = stats.total_threats ? Math.round((count / stats.total_threats) * 100) : 0;
+                                            return (
+                                                <div key={sev}>
+                                                    <div className="flex justify-between text-xs text-slate-300 mb-1">
+                                                        <span>{sev}</span>
+                                                        <span>{count} ({pct}%)</span>
+                                                    </div>
+                                                    <div className="w-full bg-slate-800 rounded-full h-2">
+                                                        <div
+                                                            className={`h-2 rounded-full ${sev === 'Critical' ? 'bg-red-500' : sev === 'High' ? 'bg-orange-500' : sev === 'Medium' ? 'bg-yellow-500' : 'bg-emerald-500'}`}
+                                                            style={{ width: `${pct}%` }}
+                                                        ></div>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+
+                                <div className="glass-panel p-5 rounded-2xl">
+                                    <h3 className="text-md font-semibold text-white mb-3">Enforced Blacklisted IPs</h3>
+                                    <div className="space-y-2 max-h-48 overflow-y-auto">
+                                        {blacklistedIps.length === 0 ? (
+                                            <div className="text-slate-500 text-xs py-3 text-center">No IPs blacklisted yet.</div>
+                                        ) : (
+                                            blacklistedIps.map(ip => (
+                                                <div key={ip.id} className="flex justify-between items-center bg-slate-900/80 p-2 rounded border border-slate-800 text-xs">
+                                                    <span className="font-mono text-amber-300">{ip.ip_address}</span>
+                                                    <span className="text-slate-400 text-[10px] truncate max-w-[120px]">{ip.reason}</span>
+                                                </div>
+                                            ))
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {activeTab === "logs" && (
+                        <div className="glass-panel mt-6 p-5 rounded-2xl">
+                            <h2 className="text-lg font-semibold text-white mb-4">Real-Time Ingested Network & System Logs</h2>
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left text-xs border-collapse">
+                                    <thead>
+                                        <tr className="border-b border-slate-800 text-slate-400 font-semibold uppercase">
+                                            <th className="py-2.5 px-3">Time</th>
+                                            <th className="py-2.5 px-3">Event Type</th>
+                                            <th className="py-2.5 px-3">Source IP</th>
+                                            <th className="py-2.5 px-3">Destination IP</th>
+                                            <th className="py-2.5 px-3">Severity</th>
+                                            <th className="py-2.5 px-3">Raw Log Message</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800/60">
+                                        {logs.map((log, idx) => (
+                                            <tr key={log.id || idx} className="hover:bg-slate-900/50 transition">
+                                                <td className="py-2 px-3 text-slate-400 whitespace-nowrap">{new Date(log.timestamp).toLocaleTimeString()}</td>
+                                                <td className="py-2 px-3 font-mono text-indigo-300">{log.event_type}</td>
+                                                <td className="py-2 px-3 font-mono text-slate-200 cursor-pointer underline" onClick={() => inspectIp(log.source_ip)}>{log.source_ip}</td>
+                                                <td className="py-2 px-3 font-mono text-slate-400">{log.destination_ip || 'N/A'}</td>
+                                                <td className="py-2 px-3">
+                                                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${getSeverityBadge(log.severity)}`}>
+                                                        {log.severity}
+                                                    </span>
+                                                </td>
+                                                <td className="py-2 px-3 font-mono text-slate-400 truncate max-w-xs">{log.raw_message}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    )}
+
+                    {activeTab === "threats" && (
+                        <div className="glass-panel mt-6 p-5 rounded-2xl">
+                            <h2 className="text-lg font-semibold text-white mb-4">Detected Security Threats & Anomalies</h2>
+                            <div className="space-y-3">
+                                {threats.map(t => (
+                                    <div key={t.id} className="p-4 bg-slate-900/80 rounded-xl border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+                                        <div>
+                                            <div className="flex items-center gap-2">
+                                                <span className={`px-2 py-0.5 rounded font-bold border ${getSeverityBadge(t.severity)}`}>
+                                                    {t.severity} ({t.threat_score})
+                                                </span>
+                                                <span className="font-semibold text-slate-200">{t.threat_type}</span>
+                                                <span className="text-slate-500">ID #{t.id}</span>
+                                            </div>
+                                            <p className="text-slate-300 mt-1">{t.description}</p>
+                                        </div>
+                                        <div className="flex items-center gap-3">
+                                            <span className="text-slate-400">{new Date(t.created_at).toLocaleString()}</span>
+                                            {t.is_resolved ? (
+                                                <span className="text-emerald-400 font-bold">Resolved</span>
+                                            ) : (
+                                                <button onClick={() => resolveThreat(t.id)} className="px-3 py-1 bg-emerald-600/30 hover:bg-emerald-600 text-emerald-300 rounded border border-emerald-500/40">
+                                                    Resolve
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+                    {activeTab === "ip_intel" && (
+                        <div className="glass-panel mt-6 p-5 rounded-2xl">
+                            <h2 className="text-lg font-semibold text-white mb-4">IP Intelligence & Blacklist Management</h2>
+                            <div className="flex gap-2 max-w-md mb-6">
+                                <input
+                                    type="text"
+                                    placeholder="Enter IP Address (e.g. 192.168.1.100)"
+                                    className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                                    onKeyDown={(e) => { if (e.key === 'Enter') inspectIp(e.target.value); }}
+                                />
+                                <button onClick={(e) => inspectIp(e.target.previousElementSibling.value)} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-lg text-xs">
+                                    Lookup IP
+                                </button>
+                            </div>
+
+                            <h3 className="text-md font-semibold text-slate-300 mb-3">Current Blacklisted IP Addresses</h3>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                {blacklistedIps.map(ip => (
+                                    <div key={ip.id} className="p-3 bg-slate-900/90 rounded-xl border border-amber-500/30 flex justify-between items-center text-xs">
+                                        <div>
+                                            <div className="font-mono text-amber-300 font-bold text-sm">{ip.ip_address}</div>
+                                            <div className="text-slate-400 mt-0.5">{ip.reason}</div>
+                                        </div>
+                                        <button onClick={() => inspectIp(ip.ip_address)} className="text-indigo-400 hover:text-indigo-300 underline">
+                                            Details
+                                        </button>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+                    {selectedIp && (
+                        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+                            <div className="glass-panel bg-slate-950 p-6 rounded-2xl max-w-lg w-full border-slate-700">
+                                <div className="flex justify-between items-center pb-3 border-b border-slate-800">
+                                    <h3 className="text-lg font-bold text-white">IP Intelligence: {selectedIp}</h3>
+                                    <button onClick={() => setSelectedIp(null)} className="text-slate-400 hover:text-white text-xl">✕</button>
+                                </div>
+
+                                {ipInfoData ? (
+                                    <div className="mt-4 space-y-4 text-xs">
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <div className="bg-slate-900 p-3 rounded border border-slate-800">
+                                                <div className="text-slate-400">Total Log Events</div>
+                                                <div className="text-lg font-bold text-white mt-1">{ipInfoData.total_logs}</div>
+                                            </div>
+                                            <div className="bg-slate-900 p-3 rounded border border-slate-800">
+                                                <div className="text-slate-400">Total Threats Flagged</div>
+                                                <div className="text-lg font-bold text-red-400 mt-1">{ipInfoData.total_threats}</div>
+                                            </div>
+                                        </div>
+
+                                        <div className="bg-slate-900 p-3 rounded border border-slate-800">
+                                            <div className="text-slate-400">Blacklist Status</div>
+                                            <div className="mt-1 font-semibold">
+                                                {ipInfoData.is_blacklisted ? (
+                                                    <span className="text-red-400">❌ BLACKLISTED: {ipInfoData.blacklist_reason}</span>
+                                                ) : (
+                                                    <span className="text-emerald-400">✓ Clean / Not Blacklisted</span>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        {!ipInfoData.is_blacklisted && (
+                                            <button
+                                                onClick={() => { addToBlacklist(selectedIp); setSelectedIp(null); }}
+                                                className="w-full py-2 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-lg transition"
+                                            >
+                                                Add {selectedIp} to Blacklist
+                                            </button>
+                                        )}
+                                    </div>
+                                ) : (
+                                    <div className="py-8 text-center text-slate-400">Loading IP Intelligence data...</div>
+                                )}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+    </script>
+</body>
+</html>
